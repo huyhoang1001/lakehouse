@@ -69,6 +69,12 @@ infra/localstack/run-master-job.sh NT_Accelerate_LakeHouse_Master_Job
 infra/localstack/run-master-job.sh NT_Accelerate_RedshiftDW_Master_Job
 ```
 
+Then query the lakehouse you just built:
+
+```bash
+infra/localstack/query-lake.sh -e 'SELECT * FROM delta.`s3://ntaccelerate-hoang-985176/lake/gold/tickit/UserDim` LIMIT 5'
+```
+
 When you are done:
 
 ```bash
@@ -137,6 +143,7 @@ Two design choices matter:
 | `infra/localstack/fetch-jars.sh` | Day 3 — downloads the Delta 2.3.0 JARs into `jars/` (called by `run-glue.sh`) |
 | `infra/localstack/run-glue-agent.sh` | Day 2 — drains the Glue hand-off queue and runs the real jobs |
 | `infra/localstack/run-master-job.sh` | Runs a Day 2 / Day 3 Step Functions master job |
+| `infra/localstack/query-lake.sh` | Queries the local lakehouse with PySpark (interactive / `-f` / `-e`) |
 | `infra/localstack/seed-sql.sh` | Loads Tickit into the SQL container (host side) |
 
 ### Configuration
@@ -560,6 +567,40 @@ docker exec nt-localstack aws --endpoint-url http://localhost:4566 s3 ls --recur
 ```
 
 On the machine this guide was written on the counts were `dim_date=365`, `dim_venue=202`, `dim_category=11`, `dim_user=49990`, `dim_event=8659`, `fact_sales=0` — the last one because the Sales fact is fed by the incremental Sales staging job, which is empty on a fresh seed (see [Verifying the whole stack](#verifying-the-whole-stack)). Both Day 3 master jobs and all twelve `jb_DW_*` jobs report `SUCCEEDED`, and `MASTER_JOB_CONFIG` rows 2 and 3 advance their `BATCH_ID`. One detail to expect: each Day 3 master job **truncates the shared `NT_Accelarate_JOB_STATUS` table** as it starts (the `Truncate table JOB_STATUS` state), so after all three runs the table holds only the six `jb_DW_Redshift_Load_*` rows — the Delta rows were overwritten by the warehouse run. That is the lab's own behaviour, not a local artefact; `NT_Accelerate_JOB_LOG` keeps the append-only history across all runs.
+
+---
+
+## Querying the lakehouse locally
+
+Running the jobs proves they work; reading their output is how you check *what* they wrote. [`query-lake.sh`](../infra/localstack/query-lake.sh) is the read side of the harness: it starts the same Glue 4.0 image with the same S3A + Delta wiring as `run-glue.sh`, but gives you a shell instead of running a shipped Glue job.
+
+```bash
+# interactive PySpark shell — `spark` is ready to use
+infra/localstack/query-lake.sh
+
+# run a Python file from the host
+infra/localstack/query-lake.sh -f query.py
+
+# run one SQL statement against a gold Delta table and exit
+infra/localstack/query-lake.sh -e 'SELECT dateid, caldate, month, year
+  FROM delta.`s3://ntaccelerate-hoang-985176/lake/gold/tickit/DateDim`
+  ORDER BY dateid LIMIT 3'
+
+# Python piped on stdin
+infra/localstack/query-lake.sh <<'PY'
+print(spark.read.format("delta")
+      .load("s3://ntaccelerate-hoang-985176/lake/gold/tickit/UserDim").count())
+PY
+```
+
+The **bronze** layer is plain Parquet and reads with `spark.read.parquet(...)`; the **gold** layer is Delta, so it reads with `spark.read.format("delta").load(...)` (or the `delta.` path syntax above). The Delta JARs come from [`fetch-jars.sh`](../infra/localstack/fetch-jars.sh), the same 2.3.0 build the jobs use.
+
+Two things are worth knowing:
+
+* **The non-interactive modes only get `spark` because of a bootstrap.** PySpark injects the `spark` variable into its *interactive* namespace, but a script piped to `pyspark` starts without it. `query-lake.sh` prepends a two-line bootstrap that builds the session, so `-f` / stdin / `-e` scripts may use `spark` directly.
+* **The query session uses Spark's in-memory catalog, not the Glue one.** The Glue image's `spark-defaults.conf` points its catalog at the *real* AWS Glue metastore. A `spark.read` never touches it, but `spark.sql` resolves the `default` database first and would fail with `UnrecognizedClientException` against a real credential check. `query-lake.sh` sets `spark.sql.catalogImplementation=in-memory` so SQL analysis stays local — the one flag it adds over `run-glue.sh`, and the reason an ad-hoc query path is a wrapper rather than a copy of the `spark-submit` line.
+
+Nothing in the pipeline calls the helper, so it plays no part in a run. There is nothing to query until the Day 1 / 2 / 3 jobs have run at least once, and LocalStack keeps no state across a restart, so a fresh `up` starts with an empty `lake/`.
 
 ---
 
