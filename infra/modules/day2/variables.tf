@@ -30,6 +30,11 @@ variable "dynamodb_table_arns" {
   type        = map(string)
 }
 
+variable "job_config_item_ids" {
+  description = "IDs of the JOB_CONFIG items seeded by Day 1. Referenced so the Day 2 superset upsert is ordered after the Day 1 seed."
+  type        = list(string)
+}
+
 variable "ses_sender_email" {
   description = "SES sender email address."
   type        = string

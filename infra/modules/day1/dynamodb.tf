@@ -158,6 +158,15 @@ resource "aws_dynamodb_table_item" "job_config" {
     "p_tar_databaseName"    = { "S" = "s3://${aws_s3_bucket.main.bucket}/lake/bronze/tickit/" }
     "p_catalog_conn"        = { "S" = "conRDS_tickit" }
   })
+
+  # These rows are superseded by Day 2 (a superset of columns, Req 6) and later
+  # mutated at runtime by the orchestration Lambdas. Without ignore_changes,
+  # Terraform would read the Day 2 superset back as drift and revert the items
+  # to this Day 1 subset on the next apply. Creation still seeds the Day 1
+  # values; only post-create content changes are left unmanaged.
+  lifecycle {
+    ignore_changes = [item]
+  }
 }
 
 # Task 7.6 — Seed WATERMARKTABLE with the Sales watermark row

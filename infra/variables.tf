@@ -112,9 +112,9 @@ variable "redshift_database_name" {
 }
 
 variable "redshift_node_type" {
-  description = "Amazon Redshift node type. dc2.large is the cheapest single-node option."
+  description = "Amazon Redshift node type. ra3.large is the cheapest node type still orderable for new clusters; dc2.large is no longer accepted for new clusters in us-east-1."
   type        = string
-  default     = "dc2.large"
+  default     = "ra3.large"
 }
 
 variable "redshift_number_of_nodes" {

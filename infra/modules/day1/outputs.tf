@@ -58,6 +58,16 @@ output "dynamodb_table_names" {
   }
 }
 
+# IDs of the seeded JOB_CONFIG items. Day 2 consumes this so its superset
+# rewrite is ordered strictly after the Day 1 seed (the Day 1 rows must exist
+# before Day 2 supersedes them). The value references item.id, a
+# created-at-apply attribute, so Terraform records a real dependency on the
+# aws_dynamodb_table_item.job_config resources rather than a static key list.
+output "job_config_item_ids" {
+  description = "IDs of the seeded JOB_CONFIG items, used to order the Day 2 superset upsert after the Day 1 seed."
+  value       = [for id, item in aws_dynamodb_table_item.job_config : item.id]
+}
+
 output "secret_arn" {
   description = "ARN of the Secrets Manager secret."
   value       = aws_secretsmanager_secret.rds_secret.arn

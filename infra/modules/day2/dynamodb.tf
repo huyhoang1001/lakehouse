@@ -27,6 +27,43 @@ locals {
     "6" = { job_name = "jb_Stg_Extract_Venue", src_table = "tickit_dbo_venue", tar_table = "venue", incremental = "False" }
     "7" = { job_name = "jb_Stg_Extract_Sales", src_table = "tickit_dbo_sales", tar_table = "sales", incremental = "True" }
   }
+
+  # Each item as a compact JSON string, ready for `aws dynamodb put-item`.
+  # Terraform's aws_dynamodb_table_item is create-only (its PutItem passes
+  # attribute_not_exists(ID)), so it cannot rewrite the Day 1 rows; put-item
+  # replaces the whole item, which is exactly the "Day 2 supersedes Day 1"
+  # behaviour the lab wants while staying idempotent across re-applies.
+  job_config_ext_json = {
+    for id, v in local.job_config_ext_items : id => jsonencode({
+      # --- Day 1 columns, preserved unchanged (Req 6.3) ---
+      "ID"                    = { "N" = id }
+      "JOB_NAME"              = { "S" = v.job_name }
+      "p_src_tableName"       = { "S" = v.src_table }
+      "p_tar_tablename"       = { "S" = v.tar_table }
+      "p_is_incremental_load" = { "S" = v.incremental }
+      "p_region"              = { "S" = var.aws_region }
+      "p_src_databaseName"    = { "S" = "tickit" }
+      "p_tar_databaseName"    = { "S" = "s3://${var.bucket_name}/lake/bronze/tickit/" }
+      "p_catalog_conn"        = { "S" = "conRDS_tickit" }
+
+      # --- Day 2 columns (Req 6.1) ---
+      "LAYER"              = { "S" = "STAGING" }
+      "MULTIPLE_RUN"       = { "S" = "FALSE" }
+      "CATALOG_CON"        = { "S" = "conRDS_tickit" }
+      "LAKEHOUSE_LOCATION" = { "S" = "" }
+      "POSTSCRIPT"         = { "S" = "" }
+      "PRESCRIPT"          = { "S" = "" }
+      "TEMP_FOLDER"        = { "S" = "" }
+
+      # --- Attribute names read by NT_Accelerate_Is_Allow_Running (Req 6 user story) ---
+      "INCREMENTAL_LOAD" = { "S" = v.incremental }
+      "REGION_NAME"      = { "S" = var.aws_region }
+      "SRC_DBNAME"       = { "S" = "tickit" }
+      "SRC_TBLNAME"      = { "S" = v.src_table }
+      "TRG_DBNAME"       = { "S" = "s3://${var.bucket_name}/lake/bronze/tickit/" }
+      "TRG_TBLNAME"      = { "S" = v.tar_table }
+    })
+  }
 }
 
 # Task 4.1 — MASTER_JOB_CONFIG (Req 5.1)
@@ -110,46 +147,30 @@ resource "aws_dynamodb_table_item" "mail_config_seed" {
 # those names directly, so they are the ones that must exist for the staging
 # layer to resolve job parameters without a KeyError (Req 6 user story).
 #
-# `lifecycle { ignore_changes = [] }` (Req 6.4) records that later runtime
-# updates to these items are performed by the Lambdas, not reconciled by
-# Terraform.
-resource "aws_dynamodb_table_item" "job_config_ext" {
-  for_each = local.job_config_ext_items
+# This is an idempotent upsert rather than an aws_dynamodb_table_item resource:
+# the provider's item resource only ever Creates (its PutItem is guarded by
+# attribute_not_exists(ID)), so re-writing the Day 1 keys 1-7 through it fails
+# with ConditionalCheckFailedException. `aws dynamodb put-item` replaces each
+# item in place, so Day 2 supersedes the Day 1 rows (TechCamp order) and the
+# apply is safe to repeat.
+#
+# Runtime updates to these items are performed by the Lambdas, not reconciled by
+# Terraform (Req 6.4): the upsert only re-runs when its trigger values change.
+resource "null_resource" "job_config_ext" {
+  for_each = local.job_config_ext_json
 
-  table_name = local.job_config_table_name
-  hash_key   = "ID"
+  triggers = {
+    table_name = local.job_config_table_name
+    region     = var.aws_region
+    item       = each.value
+    # The Day 1 seed IDs (created-at-apply values). Depends on the Day 1
+    # aws_dynamodb_table_item.job_config instances so the upsert always runs
+    # after the rows it supersedes exist.
+    day1_seed_ids = join(",", var.job_config_item_ids)
+  }
 
-  item = jsonencode({
-    # --- Day 1 columns, preserved unchanged (Req 6.3) ---
-    "ID"                    = { "N" = each.key }
-    "JOB_NAME"              = { "S" = each.value.job_name }
-    "p_src_tableName"       = { "S" = each.value.src_table }
-    "p_tar_tablename"       = { "S" = each.value.tar_table }
-    "p_is_incremental_load" = { "S" = each.value.incremental }
-    "p_region"              = { "S" = var.aws_region }
-    "p_src_databaseName"    = { "S" = "tickit" }
-    "p_tar_databaseName"    = { "S" = "s3://${var.bucket_name}/lake/bronze/tickit/" }
-    "p_catalog_conn"        = { "S" = "conRDS_tickit" }
-
-    # --- Day 2 columns (Req 6.1) ---
-    "LAYER"              = { "S" = "STAGING" }
-    "MULTIPLE_RUN"       = { "S" = "FALSE" }
-    "CATALOG_CON"        = { "S" = "conRDS_tickit" }
-    "LAKEHOUSE_LOCATION" = { "S" = "" }
-    "POSTSCRIPT"         = { "S" = "" }
-    "PRESCRIPT"          = { "S" = "" }
-    "TEMP_FOLDER"        = { "S" = "" }
-
-    # --- Attribute names read by NT_Accelerate_Is_Allow_Running (Req 6 user story) ---
-    "INCREMENTAL_LOAD" = { "S" = each.value.incremental }
-    "REGION_NAME"      = { "S" = var.aws_region }
-    "SRC_DBNAME"       = { "S" = "tickit" }
-    "SRC_TBLNAME"      = { "S" = each.value.src_table }
-    "TRG_DBNAME"       = { "S" = "s3://${var.bucket_name}/lake/bronze/tickit/" }
-    "TRG_TBLNAME"      = { "S" = each.value.tar_table }
-  })
-
-  lifecycle {
-    ignore_changes = []
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = "aws dynamodb put-item --region '${var.aws_region}' --table-name '${local.job_config_table_name}' --item '${each.value}'"
   }
 }

@@ -30,6 +30,8 @@ module "day2" {
   glue_job_names      = module.day1.glue_job_names
   glue_database_name  = module.day1.glue_database_name
   dynamodb_table_arns = module.day1.dynamodb_table_arns
+  # Orders Day 2's JOB_CONFIG superset upsert after the Day 1 seed items.
+  job_config_item_ids = module.day1.job_config_item_ids
   ses_sender_email    = var.ses_sender_email
   ses_receiver_emails = var.ses_receiver_emails
   enable_schedule     = var.enable_schedule
